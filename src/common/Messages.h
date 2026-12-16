@@ -30,7 +30,9 @@ namespace SDDM {
         Reboot,
         Suspend,
         Hibernate,
-        HybridSleep
+        HybridSleep,
+        StartFingerprint,
+        CancelFingerprint
     };
 
     enum class DaemonMessages {
@@ -39,6 +41,15 @@ namespace SDDM {
         LoginSucceeded,
         LoginFailed,
         InformationMessage,
+        FingerprintState,
+    };
+
+    enum class FingerprintState {
+        Unavailable = 0, ///< no reader, no enrolled finger, or not listening right now
+        Listening,
+        Retry,           ///< the last touch didn't work, but another one might
+        Success,
+        LockedOut        ///< only the password works until the next login
     };
 
     enum Capability {
@@ -47,7 +58,8 @@ namespace SDDM {
         Reboot = 0x0002,
         Suspend = 0x0004,
         Hibernate = 0x0008,
-        HybridSleep = 0x0010
+        HybridSleep = 0x0010,
+        Fingerprint = 0x0020 ///< the daemon understands StartFingerprint and CancelFingerprint
     };
 
     Q_DECLARE_FLAGS(Capabilities, Capability)

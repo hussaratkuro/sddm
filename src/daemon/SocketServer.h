@@ -24,6 +24,7 @@
 #include <QObject>
 #include <QString>
 
+#include "Messages.h"
 #include "Session.h"
 
 class QLocalServer;
@@ -49,11 +50,14 @@ namespace SDDM {
         void informationMessage(QLocalSocket *socket, const QString &message);
         void loginFailed(QLocalSocket *socket);
         void loginSucceeded(QLocalSocket *socket);
+        void fingerprintState(QLocalSocket *socket, FingerprintState state);
 
     signals:
         void login(QLocalSocket *socket,
                    const QString &user, const QString &password,
                    const Session &session);
+        void startFingerprint(QLocalSocket *socket, const QString &user, const Session &session);
+        void cancelFingerprint(QLocalSocket *socket);
         void connected();
 
     private:

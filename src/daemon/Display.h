@@ -34,6 +34,7 @@ class QLocalSocket;
 namespace SDDM {
     class Authenticator;
     class DisplayServer;
+    class FingerprintAuth;
     class Seat;
     class SocketServer;
     class Greeter;
@@ -65,6 +66,12 @@ namespace SDDM {
 
         Seat *seat() const;
 
+        /**
+         * Prepares auth to log user in. Returns the session to go back to
+         * instead of starting a new one, if there is any.
+         */
+        QString setUpAuth(Auth *auth, const QString &user, const Session &session);
+
     public slots:
         bool start();
         void stop();
@@ -89,6 +96,10 @@ namespace SDDM {
         bool startAuth(const QString &user, const QString &password,
                        const Session &session);
 
+        static bool checkSession(const Session &session);
+        void prepareSession(const Session &session);
+        void connectAuth();
+
         void startSocketServerAndGreeter();
         void handleAutologinFailure();
 
@@ -96,6 +107,7 @@ namespace SDDM {
 
         bool m_relogin { true };
         bool m_started { false };
+        bool m_authenticated { false };
 
         int m_terminalId = 0;
         int m_sessionTerminalId = 0;
@@ -105,10 +117,12 @@ namespace SDDM {
         QString m_reuseSessionId;
 
         Auth *m_auth { nullptr };
+        FingerprintAuth *m_fingerprint { nullptr };
         DisplayServer *m_displayServer { nullptr };
         Seat *m_seat { nullptr };
         SocketServer *m_socketServer { nullptr };
         QPointer<QLocalSocket> m_socket;
+        QPointer<QLocalSocket> m_fingerprintSocket;
         Greeter *m_greeter { nullptr };
 
     private slots:
@@ -118,6 +132,9 @@ namespace SDDM {
         void slotHelperFinished(Auth::HelperExitStatus status);
         void slotAuthInfo(const QString &message, Auth::Info info);
         void slotAuthError(const QString &message, Auth::Error error);
+        void startFingerprint(QLocalSocket *socket, const QString &user, const Session &session);
+        void cancelFingerprint(QLocalSocket *socket);
+        void slotFingerprintMatched(const QString &user);
     };
 }
 

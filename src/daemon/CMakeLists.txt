@@ -25,6 +25,7 @@ set(DAEMON_SOURCES
     Display.cpp
     DisplayManager.cpp
     DisplayServer.cpp
+    FingerprintAuth.cpp
     LogindDBusTypes.cpp
     Greeter.cpp
     PowerManager.cpp

@@ -122,7 +122,7 @@ namespace SDDM {
                     qDebug() << "Message received from greeter: Connect";
 
                     // send capabilities
-                    SocketWriter(socket) << quint32(DaemonMessages::Capabilities) << quint32(daemonApp->powerManager()->capabilities());
+                    SocketWriter(socket) << quint32(DaemonMessages::Capabilities) << quint32(daemonApp->powerManager()->capabilities() | Capability::Fingerprint);
 
                     // send host name
                     SocketWriter(socket) << quint32(DaemonMessages::HostName) << daemonApp->hostName();
@@ -183,6 +183,27 @@ namespace SDDM {
                     daemonApp->powerManager()->hybridSleep();
                 }
                 break;
+                case GreeterMessages::StartFingerprint: {
+                    // log message
+                    qDebug() << "Message received from greeter: StartFingerprint";
+
+                    // read username and session
+                    QString user;
+                    Session session;
+                    input >> user >> session;
+
+                    // emit signal
+                    emit startFingerprint(socket, user, session);
+                }
+                break;
+                case GreeterMessages::CancelFingerprint: {
+                    // log message
+                    qDebug() << "Message received from greeter: CancelFingerprint";
+
+                    // emit signal
+                    emit cancelFingerprint(socket);
+                }
+                break;
                 default: {
                     // log message
                     qWarning() << "Unknown message" << message;
@@ -198,6 +219,10 @@ namespace SDDM {
 
     void SocketServer::loginSucceeded(QLocalSocket *socket) {
         SocketWriter(socket) << quint32(DaemonMessages::LoginSucceeded);
+    }
+
+    void SocketServer::fingerprintState(QLocalSocket *socket, FingerprintState state) {
+        SocketWriter(socket) << quint32(DaemonMessages::FingerprintState) << quint32(state);
     }
 
     void SocketServer::informationMessage(QLocalSocket *socket, const QString &message) {

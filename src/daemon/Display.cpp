@@ -24,6 +24,7 @@
 #include "Configuration.h"
 #include "DaemonApp.h"
 #include "DisplayManager.h"
+#include "FingerprintAuth.h"
 #include "XorgDisplayServer.h"
 #include "XorgUserDisplayServer.h"
 #include "Seat.h"
@@ -109,6 +110,7 @@ namespace SDDM {
         : QObject(parent),
         m_displayServerType(serverType),
         m_auth(new Auth(this)),
+        m_fingerprint(new FingerprintAuth(this)),
         m_seat(parent),
         m_socketServer(new SocketServer(this)),
         m_greeter(new Greeter(this))
@@ -135,12 +137,16 @@ namespace SDDM {
 
         // respond to authentication requests
         m_auth->setVerbose(true);
-        connect(m_auth, &Auth::requestChanged, this, &Display::slotRequestChanged);
-        connect(m_auth, &Auth::authentication, this, &Display::slotAuthenticationFinished);
-        connect(m_auth, &Auth::sessionStarted, this, &Display::slotSessionStarted);
-        connect(m_auth, &Auth::finished, this, &Display::slotHelperFinished);
-        connect(m_auth, &Auth::info, this, &Display::slotAuthInfo);
-        connect(m_auth, &Auth::error, this, &Display::slotAuthError);
+        connectAuth();
+
+        // fingerprint authentication runs next to it, if the theme asks for it
+        connect(m_socketServer, &SocketServer::startFingerprint, this, &Display::startFingerprint);
+        connect(m_socketServer, &SocketServer::cancelFingerprint, this, &Display::cancelFingerprint);
+        connect(m_fingerprint, &FingerprintAuth::matched, this, &Display::slotFingerprintMatched);
+        connect(m_fingerprint, &FingerprintAuth::stateChanged, this, [this](FingerprintState state) {
+            if (m_fingerprintSocket)
+                m_socketServer->fingerprintState(m_fingerprintSocket, state);
+        });
 
         // restart display after display server ended
         connect(m_displayServer, &DisplayServer::started, this, &Display::displayServerStarted);
@@ -170,6 +176,15 @@ namespace SDDM {
     Display::~Display() {
         disconnect(m_auth, &Auth::finished, this, &Display::slotHelperFinished);
         stop();
+    }
+
+    void Display::connectAuth() {
+        connect(m_auth, &Auth::requestChanged, this, &Display::slotRequestChanged);
+        connect(m_auth, &Auth::authentication, this, &Display::slotAuthenticationFinished);
+        connect(m_auth, &Auth::sessionStarted, this, &Display::slotSessionStarted);
+        connect(m_auth, &Auth::finished, this, &Display::slotHelperFinished);
+        connect(m_auth, &Auth::info, this, &Display::slotAuthInfo);
+        connect(m_auth, &Auth::error, this, &Display::slotAuthError);
     }
 
     Display::DisplayServerType Display::displayServerType() const
@@ -295,6 +310,8 @@ namespace SDDM {
         if (!m_started)
             return;
 
+        m_fingerprint->cancel();
+
         // stop the greeter
         m_greeter->stop();
 
@@ -381,6 +398,17 @@ namespace SDDM {
 
         m_passPhrase = password;
 
+        if (!checkSession(session))
+            return false;
+
+        m_reuseSessionId = setUpAuth(m_auth, user, session);
+        prepareSession(session);
+        m_auth->start();
+
+        return true;
+    }
+
+    bool Display::checkSession(const Session &session) {
         // sanity check
         if (!session.isValid()) {
             qCritical() << "Invalid session" << session.fileName();
@@ -394,8 +422,11 @@ namespace SDDM {
             qCritical() << "Failed to find command for session" << session.fileName();
             return false;
         }
+        return true;
+    }
 
-        m_reuseSessionId = QString();
+    QString Display::setUpAuth(Auth *auth, const QString &user, const Session &session) {
+        QString reuseSessionId;
 
         if (Logind::isAvailable() && mainConfig.Users.ReuseSession.get()) {
             OrgFreedesktopLogin1ManagerInterface manager(Logind::serviceName(), Logind::managerPath(), QDBusConnection::systemBus());
@@ -406,14 +437,28 @@ namespace SDDM {
             for(const SessionInfo &s : reply.value()) {
                 if (s.userName == user) {
                     OrgFreedesktopLogin1SessionInterface session(Logind::serviceName(), s.sessionPath.path(), QDBusConnection::systemBus());
-                    if (session.service() == QLatin1String("sddm") && session.state() == QLatin1String("online")) {
-                        m_reuseSessionId = s.sessionId;
+                    if ((session.service() == QLatin1String("sddm")
+                        || session.service() == QLatin1String("sddm-fingerprint"))
+                            && session.state() == QLatin1String("online")) {
+                        reuseSessionId = s.sessionId;
                         break;
                     }
                 }
             }
         }
 
+        if (session.xdgSessionType() == QLatin1String("x11") && m_displayServerType != X11DisplayServerType)
+            auth->setDisplayServerCommand(XorgUserDisplayServer::command(this));
+        else
+            auth->setDisplayServerCommand(QString());
+        auth->setUser(user);
+        if (reuseSessionId.isNull())
+            auth->setSession(session.exec());
+
+        return reuseSessionId;
+    }
+
+    void Display::prepareSession(const Session &session) {
         // save session desktop file name, we'll use it to set the
         // last session later, in slotAuthenticationFinished()
         m_sessionName = session.fileName();
@@ -444,22 +489,54 @@ namespace SDDM {
         env.insert(QStringLiteral("XDG_SESSION_DESKTOP"), session.desktopNames());
 #endif
 
-        if (session.xdgSessionType() == QLatin1String("x11")) {
-          if (m_displayServerType == X11DisplayServerType)
+        if (session.xdgSessionType() == QLatin1String("x11") && m_displayServerType == X11DisplayServerType)
             env.insert(QStringLiteral("DISPLAY"), name());
-          else
-            m_auth->setDisplayServerCommand(XorgUserDisplayServer::command(this));
-        } else {
-            m_auth->setDisplayServerCommand(QStringLiteral());
-	}
-        m_auth->setUser(user);
-        if (m_reuseSessionId.isNull()) {
-            m_auth->setSession(session.exec());
-        }
         m_auth->insertEnvironment(env);
-        m_auth->start();
+    }
 
-        return true;
+    void Display::startFingerprint(QLocalSocket *socket, const QString &user, const Session &session) {
+        // someone is already logging in
+        if (m_authenticated)
+            return;
+
+        if (socket != m_fingerprintSocket) {
+            m_fingerprintSocket = socket;
+            // don't keep listening for a greeter that's gone
+            connect(socket, &QLocalSocket::disconnected, m_fingerprint, &FingerprintAuth::cancel);
+        }
+
+        // the same exceptions as for passwords
+        if (user.isEmpty() || user == QLatin1String("sddm") || !checkSession(session)) {
+            cancelFingerprint(socket);
+            return;
+        }
+
+        m_fingerprint->start(user, session);
+    }
+
+    void Display::cancelFingerprint(QLocalSocket *socket) {
+        if (m_authenticated)
+            return;
+
+        m_fingerprint->cancel();
+        m_socketServer->fingerprintState(socket, FingerprintState::Unavailable);
+    }
+
+    void Display::slotFingerprintMatched(const QString &user) {
+        Session session;
+        session = m_fingerprint->session();
+        m_reuseSessionId = m_fingerprint->reuseSessionId();
+
+        // The helper that matched is going to own the session, so it takes the
+        // place of the password one. That might be busy, but hasn't won.
+        m_auth->cancel();
+        m_auth->deleteLater();
+        m_auth = m_fingerprint->takeAuth();
+        connectAuth();
+
+        prepareSession(session);
+        m_socket = m_fingerprintSocket;
+        slotAuthenticationFinished(user, true);
     }
 
     void Display::slotAuthenticationFinished(const QString &user, bool success) {
@@ -470,6 +547,12 @@ namespace SDDM {
 
         if (success) {
             qDebug() << "Authentication for user " << user << " successful";
+
+            // The helper opens the session when we return. The reader has to be
+            // free by then, and there must not be a second session.
+            m_authenticated = true;
+            m_fingerprint->cancel();
+            FingerprintAuth::resetFailures(user);
 
             if (!m_reuseSessionId.isNull()) {
                 OrgFreedesktopLogin1ManagerInterface manager(Logind::serviceName(), Logind::managerPath(), QDBusConnection::systemBus());
