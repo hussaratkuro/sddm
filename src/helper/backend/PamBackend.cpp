@@ -223,6 +223,8 @@ namespace SDDM {
             service = QStringLiteral("sddm-greeter");
         else if (m_autologin)
             service = QStringLiteral("sddm-autologin");
+        else if (m_fingerprint)
+            service = QStringLiteral("sddm-fingerprint");
         result = m_pam->start(service, user);
 
         if (!result)
@@ -232,12 +234,22 @@ namespace SDDM {
     }
 
     bool PamBackend::authenticate() {
+        // For fingerprints, pam_fprintd has already reported the failed touch.
+        // This is only the summary, which is the same for a timeout.
+        const Auth::Error errorType = m_fingerprint ? Auth::ERROR_INTERNAL : Auth::ERROR_AUTHENTICATION;
+
         if (!m_pam->authenticate()) {
-            m_app->error(m_pam->errorString(), Auth::ERROR_AUTHENTICATION);
+            // pam_fprintd returns this only after a finger was read and didn't match.
+            // Timeouts and reader errors have other codes.
+            if (m_fingerprint && m_pam->result() == PAM_MAXTRIES)
+                m_failure = Auth::HELPER_FINGERPRINT_NO_MATCH;
+            m_app->error(m_pam->errorString(), errorType);
             return false;
         }
         if (!m_pam->acctMgmt()) {
-            m_app->error(m_pam->errorString(), Auth::ERROR_AUTHENTICATION);
+            if (m_fingerprint)
+                m_failure = Auth::HELPER_FINGERPRINT_REFUSED;
+            m_app->error(m_pam->errorString(), errorType);
             return false;
         }
         return true;
@@ -305,6 +317,9 @@ namespace SDDM {
             switch(msg[i]->msg_style) {
                 case PAM_PROMPT_ECHO_OFF:
                 case PAM_PROMPT_ECHO_ON:
+                    // nobody is there to answer
+                    if (m_fingerprint)
+                        return PAM_CONV_ERR;
                     newRequest = m_data->insertPrompt(msg[i], n == 1);
                     break;
                 case PAM_ERROR_MSG:

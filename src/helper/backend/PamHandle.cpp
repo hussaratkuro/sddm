@@ -92,6 +92,10 @@ namespace SDDM {
         return m_result == PAM_SUCCESS;
     }
 
+    int PamHandle::result() const {
+        return m_result;
+    }
+
     bool PamHandle::setCred(int flags) {
         m_result = pam_setcred(m_handle, flags | m_silent);
         if (m_result != PAM_SUCCESS) {

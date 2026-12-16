@@ -119,6 +119,11 @@ namespace SDDM {
             m_backend->setGreeter(true);
         }
 
+        if ((pos = args.indexOf(QStringLiteral("--fingerprint"))) >= 0) {
+            m_fingerprint = true;
+            m_backend->setFingerprint(true);
+        }
+
         if (server.isEmpty() || m_id <= 0) {
             qCritical() << "This application is not supposed to be executed manually";
             exit(Auth::HELPER_OTHER_ERROR);
@@ -154,18 +159,36 @@ namespace SDDM {
         if (!m_backend->authenticate()) {
             authenticated(QString());
 
-            // write failed login to btmp
-            const QProcessEnvironment env = m_session->processEnvironment();
-            const QString displayId = env.value(QStringLiteral("DISPLAY"));
-            const QString vt = env.value(QStringLiteral("XDG_VTNR"));
-            utmpLogin(vt, displayId, m_user, 0, false);
+            // write failed login to btmp, unless nobody tried (e.g. the reader timed out)
+            if (!m_fingerprint || m_backend->failure() != Auth::HELPER_AUTH_ERROR) {
+                const QProcessEnvironment env = m_session->processEnvironment();
+                const QString displayId = env.value(QStringLiteral("DISPLAY"));
+                const QString vt = env.value(QStringLiteral("XDG_VTNR"));
+                utmpLogin(vt, displayId, m_user, 0, false);
+            }
 
-            exit(Auth::HELPER_AUTH_ERROR);
+            exit(m_backend->failure());
             return;
+        }
+
+        // Until the daemon lets us continue, SIGINT means the password was faster.
+        // It's still blocked from main(), so this also catches an earlier one.
+        struct sigaction oldInt { };
+        sigset_t intSet;
+        sigemptyset(&intSet);
+        sigaddset(&intSet, SIGINT);
+        if (m_fingerprint) {
+            struct sigaction dfl { };
+            dfl.sa_handler = SIG_DFL;
+            sigaction(SIGINT, &dfl, &oldInt);
+            sigprocmask(SIG_UNBLOCK, &intSet, nullptr);
         }
 
         m_user = m_backend->userName();
         QProcessEnvironment env = authenticated(m_user);
+
+        if (m_fingerprint)
+            sigaction(SIGINT, &oldInt, nullptr);
 
         if (!m_session->path().isEmpty()) {
             env.insert(m_session->processEnvironment());
@@ -382,6 +405,17 @@ namespace SDDM {
 }
 
 int main(int argc, char** argv) {
+    // pam_fprintd stops cleanly on SIGINT, but only if it's blocked. Do it
+    // before anything else so that an early one isn't lost.
+    for (int i = 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--fingerprint") == 0) {
+            sigset_t set;
+            sigemptyset(&set);
+            sigaddset(&set, SIGINT);
+            sigprocmask(SIG_BLOCK, &set, nullptr);
+        }
+    }
+
     SDDM::HelperApp app(argc, argv);
     return app.exec();
 }

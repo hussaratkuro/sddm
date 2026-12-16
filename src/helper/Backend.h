@@ -21,6 +21,8 @@
 #ifndef BACKEND_H
 #define BACKEND_H
 
+#include "Auth.h"
+
 #include <QtCore/QObject>
 
 namespace SDDM {
@@ -38,6 +40,10 @@ namespace SDDM {
         void setAutologin(bool on = true);
         void setDisplayServer(bool on = true);
         void setGreeter(bool on = true);
+        void setFingerprint(bool on = true);
+
+        /// Exit status describing why authenticate() failed
+        Auth::HelperExitStatus failure() const;
 
     public slots:
         virtual bool start(const QString &user = QString()) = 0;
@@ -53,6 +59,8 @@ namespace SDDM {
         bool m_autologin { false };
         bool m_displayServer = false;
         bool m_greeter { false };
+        bool m_fingerprint { false };
+        Auth::HelperExitStatus m_failure { Auth::HELPER_AUTH_ERROR };
     };
 }
 

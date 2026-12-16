@@ -111,6 +111,11 @@ namespace SDDM {
         bool authenticate(int flags = 0);
 
         /**
+        * The PAM return code of the last call
+        */
+        int result() const;
+
+        /**
         * pam_acct_mgmt - PAM account validation management
         *
         * @note Automatically calls \ref chAuthTok if the password is expired

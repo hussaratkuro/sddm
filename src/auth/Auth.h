@@ -87,6 +87,10 @@ namespace SDDM {
             HELPER_OTHER_ERROR,
             HELPER_DISPLAYSERVER_ERROR,
             HELPER_TTY_ERROR,
+            // A crashed helper reports its signal number as exit code, so keep
+            // these out of that range
+            HELPER_FINGERPRINT_NO_MATCH = 100, ///< a finger was read and didn't match
+            HELPER_FINGERPRINT_REFUSED,        ///< the finger matched, but the account can't log in
         };
         Q_ENUM(HelperExitStatus)
 
@@ -94,6 +98,7 @@ namespace SDDM {
 
         bool autologin() const;
         bool isGreeter() const;
+        bool isFingerprint() const;
         bool verbose() const;
         const QByteArray &cookie() const;
         const QString &user() const;
@@ -131,6 +136,11 @@ namespace SDDM {
          * This will bypass authentication checks
          */
         void setGreeter(bool on = true);
+
+        /**
+         * Authenticate with the fingerprint PAM service instead of the password one
+         */
+        void setFingerprint(bool on = true);
 
         /**
         * Forwards the output of the underlying authenticator to the current process
@@ -172,6 +182,15 @@ namespace SDDM {
          * Indicates that we do not need the process anymore.
          */
         void stop();
+
+        /**
+         * Abandons an authentication that must not lead to a session.
+         * Nothing more is emitted, and a helper that has already authenticated
+         * never gets the reply it needs to open the session.
+         * When this returns the helper is gone, and a fingerprint helper has
+         * released the reader (unless it had to be killed).
+         */
+        void cancel();
 
     Q_SIGNALS:
         void autologinChanged();

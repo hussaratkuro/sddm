@@ -23,6 +23,7 @@
 #include "AuthMessages.h"
 #include "SafeDataStream.h"
 
+#include <QtCore/QPointer>
 #include <QtCore/QProcess>
 #include <QtCore/QUuid>
 #include <QtNetwork/QLocalServer>
@@ -32,6 +33,7 @@
 
 #include <memory>
 
+#include <signal.h>
 #include <unistd.h>
 
 namespace SDDM {
@@ -61,13 +63,15 @@ namespace SDDM {
     public:
         AuthRequest *request { nullptr };
         QProcess *child { nullptr };
-        QLocalSocket *socket { nullptr };
+        QPointer<QLocalSocket> socket;
         QString displayServerCmd;
         QString sessionPath { };
         QString user { };
         QByteArray cookie { };
         bool autologin { false };
         bool greeter { false };
+        bool fingerprint { false };
+        bool cancelled { false };
         QProcessEnvironment environment { };
         qint64 id { 0 };
         static qint64 lastId;
@@ -147,13 +151,14 @@ namespace SDDM {
     void Auth::Private::setSocket(QLocalSocket *socket) {
         this->socket = socket;
         connect(socket, &QLocalSocket::readyRead, this, &Auth::Private::dataPending);
+        connect(socket, &QLocalSocket::disconnected, socket, &QLocalSocket::deleteLater);
     }
 
     void Auth::Private::dataPending() {
         Auth *auth = qobject_cast<Auth*>(parent());
         Msg m = MSG_UNKNOWN;
         SafeDataStream str(socket);
-        while (socket->bytesAvailable() > 0) {
+        while (!cancelled && socket->bytesAvailable() > 0) {
             str.receive();
             str >> m;
             switch (m) {
@@ -183,6 +188,9 @@ namespace SDDM {
                     if (!user.isEmpty()) {
                         auth->setUser(user);
                         Q_EMIT auth->authentication(user, true);
+                        // the other method won, don't let this helper open a session
+                        if (cancelled)
+                            return;
                         str.reset();
                         str << AUTHENTICATED << environment << cookie;
                         str.send();
@@ -218,6 +226,9 @@ namespace SDDM {
     }
 
     void Auth::Private::childExited(int exitCode, QProcess::ExitStatus exitStatus) {
+        if (cancelled)
+            return;
+
         if (exitStatus != QProcess::NormalExit) {
             qWarning("Auth: sddm-helper (%s) crashed (exit code %d)",
                      qPrintable(child->arguments().join(QLatin1Char(' '))),
@@ -235,6 +246,9 @@ namespace SDDM {
 
     void Auth::Private::childError(QProcess::ProcessError error) {
         Q_UNUSED(error);
+        if (cancelled)
+            return;
+
         Q_EMIT qobject_cast<Auth*>(parent())->error(child->errorString(), ERROR_INTERNAL);
     }
 
@@ -279,6 +293,11 @@ namespace SDDM {
     bool Auth::isGreeter() const
     {
         return d->greeter;
+    }
+
+    bool Auth::isFingerprint() const
+    {
+        return d->fingerprint;
     }
 
     const QByteArray& Auth::cookie() const {
@@ -342,6 +361,11 @@ namespace SDDM {
         }
     }
 
+    void Auth::setFingerprint(bool on)
+    {
+        d->fingerprint = on;
+    }
+
     void Auth::setDisplayServerCommand(const QString &command)
     {
         if (d->displayServerCmd != command) {
@@ -381,6 +405,8 @@ namespace SDDM {
             args << QStringLiteral("--display-server") << d->displayServerCmd;
         if (d->greeter)
             args << QStringLiteral("--greeter");
+        if (d->fingerprint)
+            args << QStringLiteral("--fingerprint");
         d->child->start(QStringLiteral("%1/sddm-helper").arg(QStringLiteral(LIBEXEC_INSTALL_DIR)), args);
     }
 
@@ -394,6 +420,27 @@ namespace SDDM {
         // wait for finished
         if (!d->child->waitForFinished(5000))
             d->child->kill();
+    }
+
+    void Auth::cancel() {
+        d->cancelled = true;
+
+        if (d->child->state() == QProcess::NotRunning)
+            return;
+
+        // The helper is blocked inside PAM and can't react to SIGTERM there.
+        // pam_fprintd is the exception: on SIGINT it stops the scan and
+        // releases the reader before returning.
+        if (d->fingerprint) {
+            ::kill(d->child->processId(), SIGINT);
+            if (d->child->waitForFinished(2000))
+                return;
+            qWarning() << "Auth: fingerprint helper didn't stop in time, killing it";
+        }
+
+        // Safe at this point: no session has been opened yet
+        d->child->kill();
+        d->child->waitForFinished(1000);
     }
 }
 
