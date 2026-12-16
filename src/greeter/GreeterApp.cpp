@@ -170,7 +170,14 @@ namespace SDDM {
         view->engine()->addImportPath(QStringLiteral(IMPORTS_INSTALL_DIR));
 
         // connect proxy signals
-        connect(m_proxy, &GreeterProxy::loginSucceeded, view, &QQuickView::close);
+        connect(m_proxy, &GreeterProxy::loginSucceeded, view, [this, view] {
+            // Let themes with fingerprint support show that it worked.
+            // The session is being started in the meantime.
+            if (m_proxy->fingerprintUsed())
+                QTimer::singleShot(300, view, &QQuickView::close);
+            else
+                view->close();
+        });
 
         // we used to have only one window as big as the virtual desktop,
         // QML took care of creating an item for each screen by iterating on

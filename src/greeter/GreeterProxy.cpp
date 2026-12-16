@@ -38,6 +38,11 @@ namespace SDDM {
         bool canSuspend { false };
         bool canHibernate { false };
         bool canHybridSleep { false };
+        QString fingerprintState { QStringLiteral("unavailable") };
+        bool fingerprintUsed { false };
+        bool canFingerprint { false };
+        QString fingerprintUser;
+        int fingerprintSession { 0 };
     };
 
     GreeterProxy::GreeterProxy(const QString &socket, QObject *parent) : QObject(parent), d(new GreeterProxyPrivate()) {
@@ -84,6 +89,14 @@ namespace SDDM {
         return d->canHybridSleep;
     }
 
+    QString GreeterProxy::fingerprintState() const {
+        return d->fingerprintState;
+    }
+
+    bool GreeterProxy::fingerprintUsed() const {
+        return d->fingerprintUsed;
+    }
+
     bool GreeterProxy::isConnected() const {
         return d->socket->state() == QLocalSocket::ConnectedState;
     }
@@ -117,14 +130,36 @@ namespace SDDM {
             return;
         }
 
+        // send command to the daemon
+        SocketWriter(d->socket) << quint32(GreeterMessages::Login) << user << password << sessionAt(sessionIndex);
+    }
+
+    void GreeterProxy::startFingerprint(const QString &user, const int sessionIndex) const {
+        if (!d->sessionModel)
+            return;
+
+        // After an upgrade, the daemon can be older than the greeter until it's
+        // restarted. It would take the contents of a message it doesn't know
+        // for more messages, like PowerOff. So wait for its capabilities.
+        d->fingerprintUser = user;
+        d->fingerprintSession = sessionIndex;
+        if (d->canFingerprint)
+            SocketWriter(d->socket) << quint32(GreeterMessages::StartFingerprint) << user << sessionAt(sessionIndex);
+    }
+
+    void GreeterProxy::cancelFingerprint() const {
+        d->fingerprintUser.clear();
+        if (d->canFingerprint)
+            SocketWriter(d->socket) << quint32(GreeterMessages::CancelFingerprint);
+    }
+
+    Session GreeterProxy::sessionAt(int sessionIndex) const {
         // get model index
         QModelIndex index = d->sessionModel->index(sessionIndex, 0);
 
-        // send command to the daemon
         Session::Type type = static_cast<Session::Type>(d->sessionModel->data(index, SessionModel::TypeRole).toInt());
         QString name = d->sessionModel->data(index, SessionModel::FileRole).toString();
-        Session session(type, name);
-        SocketWriter(d->socket) << quint32(GreeterMessages::Login) << user << password << session;
+        return Session(type, name);
     }
 
     void GreeterProxy::connected() {
@@ -170,6 +205,7 @@ namespace SDDM {
                     d->canSuspend = capabilities & Capability::Suspend;
                     d->canHibernate = capabilities & Capability::Hibernate;
                     d->canHybridSleep = capabilities & Capability::HybridSleep;
+                    d->canFingerprint = capabilities & Capability::Fingerprint;
 
                     // emit signals
                     emit canPowerOffChanged(d->canPowerOff);
@@ -177,6 +213,10 @@ namespace SDDM {
                     emit canSuspendChanged(d->canSuspend);
                     emit canHibernateChanged(d->canHibernate);
                     emit canHybridSleepChanged(d->canHybridSleep);
+
+                    // the theme might have been faster
+                    if (!d->fingerprintUser.isEmpty())
+                        startFingerprint(d->fingerprintUser, d->fingerprintSession);
                 }
                 break;
                 case DaemonMessages::HostName: {
@@ -212,6 +252,32 @@ namespace SDDM {
 
                     qDebug() << "Information Message received from daemon: " << message;
                     emit informationMessage(message);
+                }
+                break;
+                case DaemonMessages::FingerprintState: {
+                    quint32 state;
+                    input >> state;
+
+                    switch (FingerprintState(state)) {
+                        case FingerprintState::Listening:
+                            d->fingerprintState = QStringLiteral("listening");
+                            d->fingerprintUsed = true;
+                            break;
+                        case FingerprintState::Retry:
+                            d->fingerprintState = QStringLiteral("retry");
+                            break;
+                        case FingerprintState::Success:
+                            d->fingerprintState = QStringLiteral("success");
+                            break;
+                        case FingerprintState::LockedOut:
+                            d->fingerprintState = QStringLiteral("lockedout");
+                            break;
+                        default:
+                            d->fingerprintState = QStringLiteral("unavailable");
+                    }
+
+                    qDebug() << "Message received from daemon: FingerprintState" << d->fingerprintState;
+                    emit fingerprintStateChanged(d->fingerprintState);
                 }
                 break;
                 default: {
