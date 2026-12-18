@@ -1,0 +1,20 @@
+#%PAM-1.0
+
+# Used by SDDM for fingerprint logins, next to /etc/pam.d/sddm for passwords.
+# "requisite" so that the reader isn't even started for an account that can't
+# log in, "nodelay" because a wrong finger would otherwise block it for 2 s.
+auth        requisite   pam_shells.so
+auth        requisite   pam_nologin.so
+auth        requisite   pam_faillock.so         preauth silent nodelay
+# SDDM counts the attempts, it relies on max-tries=1
+auth        required    pam_fprintd.so          max-tries=1
+auth        required    pam_env.so
+
+account     include     system-login
+
+password    required    pam_deny.so
+
+session     optional    pam_keyinit.so          force revoke
+session     include     system-login
+# There's no password to unlock the keyring with, it'll ask when it's needed
+-session    optional    pam_gnome_keyring.so    auto_start
